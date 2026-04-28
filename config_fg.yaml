@@ -1,0 +1,103 @@
+# ============================================================
+# Mixture IR -> Functional Group Multi-label Configuration
+# ============================================================
+
+# --- Data ---
+data_path: "../fg_data"
+output_dir: "results_mixture_fg"
+n_compounds: 2
+ir_col: "ir_spectra"
+smiles_col: "smiles"
+#formula_col: None
+formula_col: "molecular_formula"
+# fg_cols: "Alcohol,Amine,Ketone"  # 不设则自动推断
+val_ratio: 0.1
+# train_samples：混合物事件数（每事件含 n_compounds 个组分信息）
+# 等效训练样本数 ≈ train_samples × n_compounds
+train_samples: 5000000
+val_samples: 10000
+spectrum_length: 1800
+normalize_mixture: 1
+use_formula: 1
+formula_tokenizer_path: "./formula_tokenizer_local"
+max_formula_length: 64
+
+# --- Model ---
+d_model: 256              # 必须为偶数（等分为 struct / conc 两部分）
+encoder_layers: 4
+slot_decoder_layers: 2    # K 槽 TransformerDecoder 层数
+encoder_attention_heads: 4
+encoder_ffn_dim: 512
+dropout: 0.1
+activation_function: "gelu"
+
+# --- Hungarian Matching ---
+# 匈牙利匹配浓度项权重：代价 = FG-BCE + conc_match_w * |conc_pred - conc_gt|
+# 防止 FG 相似组分因代价矩阵近乎对称而错配（尤其在 Stage3 高浓度差场景）
+conc_match_w: 0.3
+
+# --- Loss Weights ---
+# Beer-Lambert 物理重建损失已移除（不再是训练 loss 的一部分，仅保留用于监控）
+physics_lambda: 0.0
+# 各组分纯光谱重建损失（匈牙利匹配后同排列）
+component_recon_lambda: 0.6
+# 浓度回归损失（MSE，引导 conc_pred → GT 浓度）
+conc_reg_lambda: 0.05
+# 解耦协方差惩罚（z_struct ⊥ z_conc）
+disentangle_lambda: 0.01
+disentangle_warmup_epochs: 1   # 前 N 个 epoch 不启用解耦惩罚
+
+# --- Focal Loss（替代 BCE，解决官能团长尾问题）---
+use_focal_loss: 1
+focal_gamma: 2.0               # gamma=0 退化为普通 BCE；通常用 1.0~2.0
+
+# --- Soft Label（可选，与 Focal Loss 二选一或关闭）---
+# 注意：soft_label 与 Focal Loss 同时开启时语义冲突，建议关闭其中一个
+soft_label_enabled: 0          # 关闭：改用 Focal Loss；需要时改为 1
+soft_label_gamma: 0.5
+soft_label_min_conf: 0.1
+
+# --- OT-CFM（光谱解混向量场网络）---
+use_cfm: 1
+cfm_channels: 64               # VectorFieldNet 隐层通道数
+cfm_n_blocks: 4                # AdaLN 残差块数量
+cfm_n_steps: 10                # 推理时 Euler 积分步数
+cfm_lambda: 1.0                # CFM 损失最大权重
+cfm_ramp_epochs: 3             # 前 N 轮线性从 0 增大到 cfm_lambda
+
+# --- Class Imbalance ---
+auto_pos_weight: 1
+pos_weight_max: 20.0
+
+# --- Curriculum Training ---
+# 注意：每个 stage 的 epochs 是该阶段独立的训练轮数（非累计）
+curriculum_training: 1
+curriculum_stages:
+  - epochs: 2
+    conc_min: 0.45
+    conc_max: 0.55
+  - epochs: 4
+    conc_min: 0.30
+    conc_max: 0.70
+  - epochs: 7
+    conc_min: 0.20
+    conc_max: 0.80
+
+# --- Train ---
+epochs: 12             # 关闭课程训练时使用
+# batch_size 说明：新架构每个 batch 元素含 K 个组分信息，
+#   若 GPU OOM 请减半（如 256）
+batch_size: 512
+lr: 3e-4
+warmup_ratio: 0.1
+gradient_clip_val: 1.0
+early_stopping_patience: 8
+monitor_metric: "val_micro_f1"   # val_micro_f1 | val_macro_f1 | val_subset_acc
+threshold: 0.5
+seed: 42
+num_workers: 16
+prefetch_factor: 2
+precision: "32-true"
+accelerator: "auto"
+devices: 1
+strategy: "auto"
